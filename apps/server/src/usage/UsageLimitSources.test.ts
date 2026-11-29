@@ -512,6 +512,18 @@ it.each([
     model: "gemini-4-argon-high",
     expected: at(2),
   },
+  {
+    name: "a Neon model waits only for the Neon quota",
+    accounts: [
+      {
+        driver: "antigravity",
+        models: ["gemini-4-neon"],
+        windows: [spent("gemini-neon-5h", 3), spent("gemini-carbon-weekly", 96)],
+      },
+    ],
+    model: "gemini-4-neon",
+    expected: at(3),
+  },
 ])("hub pool reset: $name", ({ accounts, model, expected }) => {
   expect(
     UsageLimitSources.hubPoolResetAt(

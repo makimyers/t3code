@@ -934,10 +934,16 @@ export function instanceHubs(
   return endpoint === undefined ? [] : sources.filter((source) => source.origin === endpoint);
 }
 
-// Antigravity meters Gemini Argon, Gemini Carbon, other Gemini, and Claude/GPT models apart.
+// Antigravity meters Gemini Argon, Gemini Carbon, Gemini Neon, other Gemini, and Claude/GPT models apart.
 function antigravityQuotaFamily(id: string) {
   if (!id.startsWith("gemini")) return "shared";
-  return id.includes("argon") ? "argon" : id.includes("carbon") ? "carbon" : "gemini";
+  return id.includes("argon")
+    ? "argon"
+    : id.includes("carbon")
+      ? "carbon"
+      : id.includes("neon")
+        ? "neon"
+        : "gemini";
 }
 
 /** Each Antigravity quota blocks only the models it meters. */
