@@ -976,11 +976,16 @@ function upsertProviderTurn(
   next: OrchestrationV2ProviderTurn,
 ): Array<OrchestrationV2ProviderTurn> {
   const current = turns.find((turn) => turn.id === next.id);
+  const tokenUsage = next.tokenUsage ?? current?.tokenUsage;
+  const outputTokensPerSecond =
+    next.outputTokensPerSecond ??
+    next.tokenUsage?.outputTokensPerSecond ??
+    current?.outputTokensPerSecond ??
+    current?.tokenUsage?.outputTokensPerSecond;
   return upsertById(turns, {
     ...next,
-    ...((next.tokenUsage ?? current?.tokenUsage) === undefined
-      ? {}
-      : { tokenUsage: next.tokenUsage ?? current?.tokenUsage }),
+    ...(tokenUsage === undefined ? {} : { tokenUsage }),
+    ...(outputTokensPerSecond === undefined ? {} : { outputTokensPerSecond }),
   });
 }
 

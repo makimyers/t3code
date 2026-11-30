@@ -4,6 +4,7 @@ import {
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2ProviderTurnTokenUsage,
   type OrchestrationV2ProviderThread,
+  type ProviderTurnId,
   type ServerProvider,
   type ServerSettings,
   type ThreadTokenUsageSnapshot,
@@ -13,6 +14,10 @@ import {
   COMPACTION_SUGGESTION_MIN_TOKENS,
   isClaudeResumeCompactionQuestion,
 } from "@t3tools/shared/claudeCompaction";
+import {
+  computeTurnOutputTokensPerSecond,
+  type TokenGenerationSpan,
+} from "@t3tools/shared/tokenSpeed";
 import * as DateTime from "effect/DateTime";
 
 import { resolvePendingHandoff } from "../handoff.ts";
@@ -126,12 +131,98 @@ function compactionSnapshot(
   };
 }
 
+/**
+ * Decode speed (tok/s) per provider turn. Prefers the server-recorded value and falls back to
+ * `turnTokenUsage.outputTokens` over active reasoning/assistant generation spans for turns saved
+ * before speed tracking existed.
+ */
+export function deriveProviderTurnTokenSpeeds(
+  turns: ReadonlyArray<
+    Pick<
+      OrchestrationV2ProviderTurn,
+      "id" | "outputTokensPerSecond" | "tokenUsage" | "turnTokenUsage"
+    >
+  >,
+  entries: ReadonlyArray<{
+    readonly item: {
+      readonly type: ThreadStructureTurnItem["type"];
+      readonly providerTurnId: ProviderTurnId | null;
+      readonly startedAt?: DateTime.Utc | null;
+      readonly completedAt?: DateTime.Utc | null;
+      readonly updatedAt?: DateTime.Utc | null;
+    };
+  }>,
+): ReadonlyMap<ProviderTurnId, number> {
+  const speeds = new Map<ProviderTurnId, number>();
+  let spansByTurn: Map<ProviderTurnId, Array<TokenGenerationSpan>> | null = null;
+  for (const turn of turns) {
+    const recorded = turn.outputTokensPerSecond ?? turn.tokenUsage?.outputTokensPerSecond;
+    if (recorded !== undefined && Number.isFinite(recorded) && recorded > 0) {
+      speeds.set(turn.id, recorded);
+      continue;
+    }
+    const outputTokens = turn.turnTokenUsage?.outputTokens;
+    if (outputTokens === undefined) continue;
+    if (spansByTurn === null) {
+      spansByTurn = new Map();
+      for (const { item } of entries) {
+        if (
+          (item.type !== "assistant_message" && item.type !== "reasoning") ||
+          item.providerTurnId === null
+        ) {
+          continue;
+        }
+        const start = item.startedAt ?? item.updatedAt;
+        const end = item.completedAt ?? item.updatedAt;
+        if (start == null || end == null) continue;
+        const startMs = DateTime.toEpochMillis(start);
+        const endMs = DateTime.toEpochMillis(end);
+        if (endMs <= startMs) continue;
+        let list = spansByTurn.get(item.providerTurnId);
+        if (list === undefined) {
+          list = [];
+          spansByTurn.set(item.providerTurnId, list);
+        }
+        list.push({ startMs, endMs });
+      }
+    }
+    const spans = spansByTurn.get(turn.id);
+    if (spans === undefined) continue;
+    const derived = computeTurnOutputTokensPerSecond(outputTokens, spans);
+    if (derived !== undefined) {
+      speeds.set(turn.id, derived);
+    }
+  }
+  return speeds;
+}
+
+/** Latest measured decode speed (tok/s) for the active provider thread, if any. */
+export function latestProviderTurnTokenSpeed(
+  turns: ReadonlyArray<Pick<OrchestrationV2ProviderTurn, "id" | "providerThreadId" | "ordinal">>,
+  speeds: ReadonlyMap<ProviderTurnId, number>,
+  providerThread?: Pick<OrchestrationV2ProviderThread, "id"> | null,
+): number | null {
+  let latestOrdinal = -1;
+  let latestSpeed: number | null = null;
+  for (const turn of turns) {
+    if (providerThread != null && turn.providerThreadId !== providerThread.id) continue;
+    const speed = speeds.get(turn.id);
+    if (speed === undefined) continue;
+    if (turn.ordinal >= latestOrdinal) {
+      latestOrdinal = turn.ordinal;
+      latestSpeed = speed;
+    }
+  }
+  return latestSpeed;
+}
+
 export function deriveLatestContextWindowSnapshot(
   entries: ReadonlyArray<{
     readonly item: ThreadStructureTurnItem;
   }>,
   liveUsage?: OrchestrationV2ProviderTurnTokenUsage | null,
   providerThread?: Pick<OrchestrationV2ProviderThread, "id" | "contextUsage" | "updatedAt"> | null,
+  latestOutputTokensPerSecond?: number | null,
 ): ContextWindowSnapshot | null {
   const latestCompletedCompaction = entries.findLast(
     (entry): entry is { readonly item: CompactionItem } =>
@@ -186,7 +277,7 @@ export function deriveLatestContextWindowSnapshot(
       compactsAutomatically: true,
       autoCompactThreshold: liveUsage.autoCompactThreshold ?? null,
       cost: null,
-      outputTokensPerSecond: liveUsage.outputTokensPerSecond ?? null,
+      outputTokensPerSecond: liveUsage.outputTokensPerSecond ?? latestOutputTokensPerSecond ?? null,
       updatedAt: liveUsage.updatedAt,
     };
   }
@@ -222,6 +313,7 @@ export function deriveLatestContextWindowSnapshot(
       compactsAutomatically: providerUsage.compactsAutomatically ?? null,
       cost: providerUsage.cost ?? null,
       autoCompactThreshold: providerUsage.autoCompactThreshold ?? null,
+      outputTokensPerSecond: latestOutputTokensPerSecond ?? null,
       updatedAt: DateTime.formatIso(providerUsageUpdatedAt),
     };
   }

@@ -18,6 +18,7 @@ import {
   type EnvironmentId,
   type MessageId,
   type OrchestrationV2TurnItem,
+  type ProviderTurnId,
   type RunAttemptId,
   type ServerProviderSkill,
   type RunId,
@@ -217,6 +218,7 @@ const TIMELINE_MAINTAIN_SCROLL_AT_END = {
   },
 } as const satisfies MaintainScrollAtEndOptions;
 const EMPTY_RUN_IDS: ReadonlySet<RunId> = new Set();
+const EMPTY_TURN_TOKEN_SPEEDS: ReadonlyMap<ProviderTurnId, number> = new Map();
 const EMPTY_TIMELINE_ENTRIES: ReadonlyArray<TimelineEntry> = [];
 const TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH = {
   ...TIMELINE_MAINTAIN_SCROLL_AT_END,
@@ -326,6 +328,7 @@ interface MessagesTimelineProps {
   workspaceRoot: string | undefined;
   skills?: ReadonlyArray<ServerProviderSkill>;
   runs: ReadonlyArray<HandoffTimelineRun>;
+  turnTokenSpeeds?: ReadonlyMap<ProviderTurnId, number>;
   anchorMessageId: MessageId | null;
   onAnchorReady: (messageId: MessageId, anchorIndex: number) => void;
   onAnchorSizeChanged: (messageId: MessageId, size: number) => void;
@@ -429,6 +432,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   workspaceRoot,
   skills = EMPTY_TIMELINE_SKILLS,
   runs: runsProp,
+  turnTokenSpeeds = EMPTY_TURN_TOKEN_SPEEDS,
   anchorMessageId,
   onAnchorReady,
   onAnchorSizeChanged,
@@ -1144,6 +1148,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     workspaceRoot,
     skills,
     runs,
+    turnTokenSpeeds,
     activeThreadEnvironmentId,
     onRevertToTurnCount,
     onRunShellCommand,

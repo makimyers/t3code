@@ -3,6 +3,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  ProviderTurnId,
   RunId,
   type ServerProvider,
   type ServerSettings,
@@ -14,7 +15,12 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { compactBeforeSendTokens } from "./contextWindow.ts";
+import {
+  compactBeforeSendTokens,
+  deriveLatestContextWindowSnapshot,
+  deriveProviderTurnTokenSpeeds,
+  latestProviderTurnTokenSpeed,
+} from "./contextWindow.ts";
 import type { ThreadStructure } from "./models.ts";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 
@@ -260,5 +266,90 @@ describe("compactBeforeSendTokens", () => {
     expect(compactBeforeSendTokens(sendInput(overrides as Parameters<typeof sendInput>[0]))).toBe(
       expected ? 293_611 : null,
     );
+  });
+});
+
+describe("deriveProviderTurnTokenSpeeds", () => {
+  it("prefers recorded outputTokensPerSecond and falls back to turnTokenUsage over generation spans", () => {
+    const recordedTurn = ProviderTurnId.make("turn-recorded");
+    const derivedTurn = ProviderTurnId.make("turn-derived");
+    const providerThreadId = ProviderThreadId.make("provider-thread-1");
+
+    const speeds = deriveProviderTurnTokenSpeeds(
+      [
+        {
+          id: recordedTurn,
+          outputTokensPerSecond: 84.2,
+          tokenUsage: undefined,
+          turnTokenUsage: undefined,
+        },
+        {
+          id: derivedTurn,
+          outputTokensPerSecond: undefined,
+          tokenUsage: undefined,
+          turnTokenUsage: {
+            usageScope: "main_agent",
+            usageStatus: "complete",
+            hasSubagents: false,
+            inputTokens: 1000,
+            outputTokens: 400,
+          },
+        },
+      ],
+      [
+        {
+          item: {
+            type: "reasoning",
+            providerTurnId: derivedTurn,
+            startedAt: DateTime.makeUnsafe("2026-11-30T14:00:00.000Z"),
+            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:01.000Z"),
+            updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:01.000Z"),
+          },
+        },
+        {
+          item: {
+            type: "command_execution",
+            providerTurnId: derivedTurn,
+            startedAt: DateTime.makeUnsafe("2026-11-30T14:00:01.000Z"),
+            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:31.000Z"),
+            updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:31.000Z"),
+          },
+        },
+        {
+          item: {
+            type: "assistant_message",
+            providerTurnId: derivedTurn,
+            startedAt: DateTime.makeUnsafe("2026-11-30T14:00:31.000Z"),
+            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:32.000Z"),
+            updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:32.000Z"),
+          },
+        },
+      ],
+    );
+
+    expect(speeds.get(recordedTurn)).toBe(84.2);
+    expect(speeds.get(derivedTurn)).toBe(200);
+    expect(
+      latestProviderTurnTokenSpeed(
+        [
+          { id: recordedTurn, providerThreadId, ordinal: 1 },
+          { id: derivedTurn, providerThreadId, ordinal: 2 },
+        ],
+        speeds,
+        { id: providerThreadId },
+      ),
+    ).toBe(200);
+
+    const snapshot = deriveLatestContextWindowSnapshot(
+      [],
+      null,
+      {
+        id: providerThreadId,
+        contextUsage: { usedTokens: 5000, maxTokens: 100_000 },
+        updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:32.000Z"),
+      },
+      200,
+    );
+    expect(snapshot?.outputTokensPerSecond).toBe(200);
   });
 });

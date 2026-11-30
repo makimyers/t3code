@@ -17,6 +17,7 @@ import {
   RunId,
   type RuntimeRequestId,
   ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -27,6 +28,10 @@ import * as SqlError from "effect/sql/SqlError";
 
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import {
+  computeTurnOutputTokensPerSecond,
+  type TokenGenerationSpan,
+} from "@t3tools/shared/tokenSpeed";
 import {
   ProviderTurnAnalytics,
   type ProviderTurnAnalyticsContext,
@@ -464,6 +469,11 @@ export const layer: Layer.Layer<
       return events;
     });
 
+    // Active generation spans (reasoning + assistant messages) per turn so any provider that
+    // reports turnTokenUsage.outputTokens gets decode speed excluding prompt reads and tool waits.
+    const turnGenerationSpans = new Map<ProviderTurnId, Map<TurnItemId, TokenGenerationSpan>>();
+    const turnExactSpeed = new Map<ProviderTurnId, number>();
+
     const normalize: ProviderEventIngestorV2Shape["normalize"] =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(
@@ -553,14 +563,41 @@ export const layer: Layer.Layer<
                     })),
                   ];
             }
-            case "provider_turn.updated":
+            case "provider_turn.updated": {
+              const rawTurn = input.event.providerTurn;
+              const directSpeed =
+                rawTurn.outputTokensPerSecond ?? rawTurn.tokenUsage?.outputTokensPerSecond;
+              if (directSpeed !== undefined && Number.isFinite(directSpeed) && directSpeed > 0) {
+                turnExactSpeed.set(rawTurn.id, directSpeed);
+              }
+              const isTerminal = ["completed", "interrupted", "failed", "cancelled"].includes(
+                rawTurn.status,
+              );
+              let providerTurn = rawTurn;
+              if (isTerminal) {
+                const spans = turnGenerationSpans.get(rawTurn.id);
+                const exactSpeed = directSpeed ?? turnExactSpeed.get(rawTurn.id);
+                turnGenerationSpans.delete(rawTurn.id);
+                turnExactSpeed.delete(rawTurn.id);
+                const resolvedSpeed =
+                  exactSpeed ??
+                  (spans === undefined
+                    ? undefined
+                    : computeTurnOutputTokensPerSecond(
+                        rawTurn.turnTokenUsage?.outputTokens,
+                        spans.values(),
+                      ));
+                if (resolvedSpeed !== undefined && rawTurn.outputTokensPerSecond === undefined) {
+                  providerTurn = { ...rawTurn, outputTokensPerSecond: resolvedSpeed };
+                }
+              } else if (directSpeed !== undefined && rawTurn.outputTokensPerSecond === undefined) {
+                providerTurn = { ...rawTurn, outputTokensPerSecond: directSpeed };
+              }
               return [
-                ...(["completed", "interrupted", "failed", "cancelled"].includes(
-                  input.event.providerTurn.status,
-                )
+                ...(isTerminal
                   ? yield* dismissNativeUserInputs(
                       input,
-                      input.event.providerTurn.id,
+                      providerTurn.id,
                       input.event.threadId,
                       input.event.retainedRuntimeRequestIds,
                     )
@@ -568,10 +605,11 @@ export const layer: Layer.Layer<
                 yield* makeDomainEvent(input, {
                   type: "provider-turn.updated",
                   ...(input.event.threadId === undefined ? {} : { threadId: input.event.threadId }),
-                  payload: input.event.providerTurn,
-                  nodeId: input.event.providerTurn.nodeId,
+                  payload: providerTurn,
+                  nodeId: providerTurn.nodeId,
                 }),
               ];
+            }
             case "node.updated":
               // Adapters send an unchanged node again with each text delta. Compare with the
               // stored node, not the last one sent, because the server also writes nodes.
@@ -605,18 +643,35 @@ export const layer: Layer.Layer<
                   nodeId: input.event.message.nodeId,
                 }),
               ];
-            case "turn_item.updated":
+            case "turn_item.updated": {
+              const turnItem = input.event.turnItem;
+              if (
+                (turnItem.type === "assistant_message" || turnItem.type === "reasoning") &&
+                turnItem.providerTurnId !== null
+              ) {
+                const startMs = DateTime.toEpochMillis(turnItem.startedAt ?? turnItem.updatedAt);
+                const endMs = DateTime.toEpochMillis(turnItem.completedAt ?? turnItem.updatedAt);
+                let spans = turnGenerationSpans.get(turnItem.providerTurnId);
+                if (spans === undefined) {
+                  spans = new Map();
+                  turnGenerationSpans.set(turnItem.providerTurnId, spans);
+                }
+                const previous = spans.get(turnItem.id);
+                spans.set(turnItem.id, {
+                  startMs: previous === undefined ? startMs : Math.min(previous.startMs, startMs),
+                  endMs: previous === undefined ? endMs : Math.max(previous.endMs, endMs),
+                });
+              }
               return [
                 yield* makeDomainEvent(input, {
                   type: "turn-item.updated",
-                  threadId: input.event.turnItem.threadId,
-                  payload: boundFileChangeForStorage(
-                    stripUnservedToolOutputImageBytes(input.event.turnItem),
-                  ),
-                  runId: input.event.turnItem.runId,
-                  nodeId: input.event.turnItem.nodeId,
+                  threadId: turnItem.threadId,
+                  payload: boundFileChangeForStorage(stripUnservedToolOutputImageBytes(turnItem)),
+                  runId: turnItem.runId,
+                  nodeId: turnItem.nodeId,
                 }),
               ];
+            }
             case "runtime_request.updated":
               return [
                 yield* makeDomainEvent(input, {

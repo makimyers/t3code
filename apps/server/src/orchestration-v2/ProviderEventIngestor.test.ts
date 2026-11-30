@@ -2516,6 +2516,163 @@ layer("ProviderEventIngestorV2", (it) => {
       ),
     ),
   );
+
+  it.effect(
+    "derives outputTokensPerSecond on terminal turns from generation spans and preserves exact adapter speed",
+    () =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const rootEvent = yield* threadCreatedEvent(now);
+        if (rootEvent.type !== "thread.created") throw new Error("Expected thread fixture");
+        yield* eventSink.write({ events: [rootEvent] });
+
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId: rootEvent.threadId,
+        });
+        const providerThreadId = ProviderThreadId.make("provider-thread:speed");
+        const derivedTurnId = ProviderTurnId.make("provider-turn:speed-derived");
+        const exactTurnId = ProviderTurnId.make("provider-turn:speed-exact");
+        const nodeId = NodeId.make("node:speed");
+
+        const ingest = (event: ProviderEventIngestor.ProviderEventIngestInput["event"]) =>
+          ingestor.ingestNormalized({
+            providerSessionId,
+            providerInstanceId: modelSelection.instanceId,
+            threadId: rootEvent.threadId,
+            event,
+          });
+
+        // Turn 1: no live tokenUsage.outputTokensPerSecond; derived from reasoning + assistant spans excluding a 20s tool wait.
+        yield* ingest({
+          type: "turn_item.updated",
+          driver: CODEX_DRIVER,
+          turnItem: {
+            id: TurnItemId.make("item:speed-reasoning"),
+            threadId: rootEvent.threadId,
+            runId: null,
+            nodeId,
+            providerThreadId,
+            providerTurnId: derivedTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            type: "reasoning",
+            title: null,
+            status: "completed",
+            text: "thinking...",
+            streaming: false,
+            startedAt: DateTime.makeUnsafe("2026-11-30T14:00:00.000Z"),
+            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:01.000Z"),
+            updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:01.000Z"),
+          },
+        });
+        yield* ingest({
+          type: "turn_item.updated",
+          driver: CODEX_DRIVER,
+          turnItem: {
+            id: TurnItemId.make("item:speed-assistant"),
+            threadId: rootEvent.threadId,
+            runId: null,
+            nodeId,
+            providerThreadId,
+            providerTurnId: derivedTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            type: "assistant_message",
+            title: null,
+            status: "completed",
+            messageId: MessageId.make("msg:speed-assistant"),
+            text: "done",
+            streaming: false,
+            startedAt: DateTime.makeUnsafe("2026-11-30T14:00:21.000Z"),
+            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:22.000Z"),
+            updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:22.000Z"),
+          },
+        });
+        yield* ingest({
+          type: "provider_turn.updated",
+          driver: CODEX_DRIVER,
+          threadId: rootEvent.threadId,
+          providerTurn: {
+            id: derivedTurnId,
+            providerThreadId,
+            nodeId,
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal: 1,
+            status: "completed",
+            startedAt: DateTime.makeUnsafe("2026-11-30T13:59:55.000Z"),
+            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:22.000Z"),
+            turnTokenUsage: {
+              usageScope: "main_agent",
+              usageStatus: "complete",
+              hasSubagents: false,
+              inputTokens: 1000,
+              outputTokens: 400,
+            },
+          },
+        });
+
+        // Turn 2: adapter already reported exact speed on a running update; terminal update preserves it.
+        yield* ingest({
+          type: "provider_turn.updated",
+          driver: CODEX_DRIVER,
+          threadId: rootEvent.threadId,
+          providerTurn: {
+            id: exactTurnId,
+            providerThreadId,
+            nodeId,
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal: 2,
+            status: "running",
+            startedAt: now,
+            completedAt: null,
+            tokenUsage: {
+              usedTokens: 500,
+              outputTokens: 100,
+              outputTokensPerSecond: 91.5,
+              updatedAt: DateTime.formatIso(now),
+            },
+          },
+        });
+        yield* ingest({
+          type: "provider_turn.updated",
+          driver: CODEX_DRIVER,
+          threadId: rootEvent.threadId,
+          providerTurn: {
+            id: exactTurnId,
+            providerThreadId,
+            nodeId,
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal: 2,
+            status: "completed",
+            startedAt: now,
+            completedAt: now,
+            turnTokenUsage: {
+              usageScope: "main_agent",
+              usageStatus: "complete",
+              hasSubagents: false,
+              inputTokens: 400,
+              outputTokens: 100,
+            },
+          },
+        });
+
+        const projection = yield* projectionStore.getThreadProjection(rootEvent.threadId);
+        const derived = projection.providerTurns.find((turn) => turn.id === derivedTurnId);
+        const exact = projection.providerTurns.find((turn) => turn.id === exactTurnId);
+        assert.equal(derived?.outputTokensPerSecond, 200);
+        assert.equal(exact?.outputTokensPerSecond, 91.5);
+      }),
+  );
 });
 
 const ingestCompletedProviderTurn = (

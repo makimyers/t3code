@@ -369,7 +369,9 @@ import { resolveThreadSyncPhase } from "../threadSync";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
 import {
   deriveLatestContextWindowSnapshot,
+  deriveProviderTurnTokenSpeeds,
   hasDismissedResumeCompaction,
+  latestProviderTurnTokenSpeed,
   latestProviderTurnTokenUsage,
   shouldOfferResumeCompaction,
 } from "@t3tools/client-runtime/state/context-window";
@@ -1599,10 +1601,19 @@ export default function ChatView(props: ChatViewProps) {
     isCompacting,
     runlessWorkStartedAt,
   });
+  const turnTokenSpeeds = deriveProviderTurnTokenSpeeds(
+    serverProjection?.providerTurns ?? [],
+    serverVisibleTurnItems ?? [],
+  );
   const activeContextWindow = deriveLatestContextWindowSnapshot(
     serverVisibleTurnItems ?? [],
     activeThreadLiveTokenUsage,
     activeProviderThread,
+    latestProviderTurnTokenSpeed(
+      serverProjection?.providerTurns ?? [],
+      turnTokenSpeeds,
+      activeProviderThread,
+    ),
   );
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(serverProjection);
   const activeWorkStartedAt =
@@ -3714,6 +3725,7 @@ export default function ChatView(props: ChatViewProps) {
                   footer={timelineFooter}
                   listRef={legendListRef}
                   runs={serverProjection?.runs ?? []}
+                  turnTokenSpeeds={turnTokenSpeeds}
                   latestRun={activeActivityRun}
                   usageLimitRunId={usageLimitRunId}
                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}

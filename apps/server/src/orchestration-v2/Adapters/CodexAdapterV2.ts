@@ -3,6 +3,7 @@ import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
 import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
+import { computeMessageOutputTokensPerSecond } from "@t3tools/shared/tokenSpeed";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import {
   mcpToolPresentation,
@@ -301,6 +302,7 @@ export function canReuseCodexContextUsage(previous: ModelSelection, next: ModelS
 export function codexProviderTurnTokenUsage(
   tokenUsage: CodexSchema.V2ThreadTokenUsageUpdatedNotification["tokenUsage"],
   updatedAt: string,
+  outputTokensPerSecond?: number,
 ) {
   return {
     usedTokens: Math.max(0, tokenUsage.last.totalTokens),
@@ -309,6 +311,7 @@ export function codexProviderTurnTokenUsage(
     cachedInputTokens: Math.max(0, tokenUsage.last.cachedInputTokens),
     outputTokens: Math.max(0, tokenUsage.last.outputTokens),
     reasoningOutputTokens: Math.max(0, tokenUsage.last.reasoningOutputTokens),
+    ...(outputTokensPerSecond === undefined ? {} : { outputTokensPerSecond }),
     updatedAt,
   };
 }
@@ -1443,6 +1446,8 @@ interface ActiveCodexTurnContext {
   capacityRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
   closedCommandItemIds?: ReadonlySet<string>;
   recoveredProviderRetries?: number;
+  firstDeltaAtMs?: number | null;
+  lastOutputTokensPerSecond?: number;
   latestProviderFailure?: {
     readonly nativeMessage: string;
     readonly nativeCode: string | null;
@@ -4275,7 +4280,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         ) {
           const context = yield* awaitActiveTurn(payload.turnId);
           if (context === undefined || payload.delta.length === 0) return;
-          yield* completeProviderRetry(context, yield* DateTime.now);
+          const now = yield* DateTime.now;
+          if (context.firstDeltaAtMs == null) {
+            context.firstDeltaAtMs = DateTime.toEpochMillis(now);
+          }
+          yield* completeProviderRetry(context, now);
           const itemId = reasoningPartKey(payload.turnId, payload.itemId, stream, index);
           // Reserve positions before delayed flushes so later tools stay after them.
           yield* resolveItemOrdinal(context, itemId);
@@ -5262,7 +5271,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.gen(function* () {
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context !== undefined) {
-              yield* completeProviderRetry(context, yield* DateTime.now);
+              const now = yield* DateTime.now;
+              if (payload.delta.length > 0 && context.firstDeltaAtMs == null) {
+                context.firstDeltaAtMs = DateTime.toEpochMillis(now);
+              }
+              yield* completeProviderRetry(context, now);
             }
             yield* agentMessageDeltas.append({
               turnId: payload.turnId,
@@ -5305,7 +5318,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (context === undefined) {
               return;
             }
-            yield* completeProviderRetry(context, yield* DateTime.now);
+            const now = yield* DateTime.now;
+            if (payload.delta.length > 0 && context.firstDeltaAtMs == null) {
+              context.firstDeltaAtMs = DateTime.toEpochMillis(now);
+            }
+            yield* completeProviderRetry(context, now);
             yield* planDeltas.append({
               turnId: payload.turnId,
               itemId: payload.itemId,
@@ -5417,6 +5434,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
             const now = yield* DateTime.now;
+            if (context.firstDeltaAtMs != null) {
+              const speed = computeMessageOutputTokensPerSecond(
+                Math.max(0, payload.tokenUsage.last.outputTokens),
+                DateTime.toEpochMillis(now) - context.firstDeltaAtMs,
+              );
+              context.firstDeltaAtMs = null;
+              if (speed !== undefined) {
+                context.lastOutputTokensPerSecond = speed;
+              }
+            }
             yield* emitProviderEvent({
               type: "provider_turn.updated",
               driver: CODEX_PROVIDER,
@@ -5438,6 +5465,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 tokenUsage: codexProviderTurnTokenUsage(
                   payload.tokenUsage,
                   DateTime.formatIso(now),
+                  context.lastOutputTokensPerSecond,
                 ),
               },
             });

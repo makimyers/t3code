@@ -27,6 +27,7 @@ import {
 
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
 import { pastedUrl } from "@t3tools/shared/oauthCallback";
+import { computeMessageOutputTokensPerSecond } from "@t3tools/shared/tokenSpeed";
 import {
   addClaudeLedgerUsage,
   claudeLedgerDelta,
@@ -5652,8 +5653,10 @@ interface ActiveClaudeTurnContext {
   streamUsage: {
     readonly messageId: string;
     requestedAt?: DateTime.Utc;
+    firstDeltaAtMs?: number | null;
     usage: ClaudeMessageUsage | null;
   } | null;
+  lastOutputTokensPerSecond?: number;
   compactionTokens: number | undefined;
   readonly toolCalls: Map<string, ActiveClaudeToolCall>;
   // A successful status can precede the boundary that supplies its token counts.
@@ -7067,15 +7070,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   usedTokens: usage,
                   maxTokens,
                   ...claudeAutoCompactThreshold(context.autoCompactWindow, maxTokens),
+                  ...(context.lastOutputTokensPerSecond === undefined
+                    ? {}
+                    : { outputTokensPerSecond: context.lastOutputTokensPerSecond }),
                   updatedAt: DateTime.formatIso(now),
                 }
-              : claudeProviderTurnTokenUsage(
-                  usage,
-                  maxTokens,
-                  DateTime.formatIso(now),
-                  context.autoCompactWindow,
-                  context.streamUsage?.requestedAt,
-                );
+              : {
+                  ...claudeProviderTurnTokenUsage(
+                    usage,
+                    maxTokens,
+                    DateTime.formatIso(now),
+                    context.autoCompactWindow,
+                    context.streamUsage?.requestedAt,
+                  ),
+                  ...(context.lastOutputTokensPerSecond === undefined
+                    ? {}
+                    : { outputTokensPerSecond: context.lastOutputTokensPerSecond }),
+                };
           if ("inputTokens" in tokenUsage) {
             if (tokenUsage.inputTokens <= 0) return;
             context.compactionTokens = undefined;
@@ -11717,18 +11728,35 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (message.type === "stream_event" && !message.parent_tool_use_id) {
             const event = message.event;
             const reasoning = context.reasoning;
+            if (
+              event.type === "content_block_delta" &&
+              context.streamUsage !== null &&
+              context.streamUsage.firstDeltaAtMs == null
+            ) {
+              context.streamUsage.firstDeltaAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+            }
             if (event.type === "message_start") {
               reasoning.messageId = event.message.id;
               reasoning.streamBlocks.clear();
               context.assistant.streamBlocks.clear();
               const usage: ClaudeMessageUsage = event.message.usage ?? {};
-              context.streamUsage = { messageId: event.message.id, usage };
+              context.streamUsage = { messageId: event.message.id, firstDeltaAtMs: null, usage };
               yield* emitContextUsage(context, usage, true);
             } else if (event.type === "message_delta") {
               const usage: typeof event.usage | null | undefined = event.usage;
               const stream = context.streamUsage;
               if (stream?.usage && usage != null) {
                 stream.usage = mergeClaudeStreamUsage(stream.usage, usage);
+                if (stream.firstDeltaAtMs != null) {
+                  const speed = computeMessageOutputTokensPerSecond(
+                    optionalClaudeUsageTokenCount(stream.usage.output_tokens),
+                    DateTime.toEpochMillis(yield* DateTime.now) - stream.firstDeltaAtMs,
+                  );
+                  stream.firstDeltaAtMs = null;
+                  if (speed !== undefined) {
+                    context.lastOutputTokensPerSecond = speed;
+                  }
+                }
                 yield* emitContextUsage(context, stream.usage);
               }
             } else if (
