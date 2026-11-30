@@ -258,9 +258,12 @@ const antigravityUserConfigFiles = [
   ["AGENTS.md"],
   ["GEMINI.md"],
   ["config", "skills.json"],
+  ["config", "hooks.json"],
+  ["config", "mcp_config.json"],
+  ["config", "plugins.json"],
 ] as const;
 
-/** Private GEMINI_HOME isolates credentials/hooks/MCP; link global skills and rules from the real ~/.gemini. */
+/** Private GEMINI_HOME isolates credentials; link global skills, plugins, hooks, MCP, and rules from the real ~/.gemini. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
   readonly userHome: string;
@@ -275,6 +278,11 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
   for (const [link, target, type] of [
     [links[0], targets[0], directoryType],
     [links[1], targets[1], directoryType],
+    [
+      path.join(input.profileDirectory, "config", "plugins"),
+      path.join(userGemini, "config", "plugins"),
+      directoryType,
+    ],
     // File symlinks need elevation or Developer Mode on Windows, so config files are copied there.
     ...(input.platform === "win32"
       ? []

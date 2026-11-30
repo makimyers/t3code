@@ -706,6 +706,15 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           path.join(userGemini, "config", "skills.json"),
           JSON.stringify({ entries: [{ path: "/tmp/shared-skills" }] }),
         );
+        yield* fs.writeFileString(
+          path.join(userGemini, "config", "hooks.json"),
+          JSON.stringify({ "tack-guard": { PreToolUse: [] } }),
+        );
+        yield* fs.writeFileString(
+          path.join(userGemini, "config", "mcp_config.json"),
+          JSON.stringify({ mcpServers: {} }),
+        );
+        yield* fs.makeDirectory(path.join(userGemini, "config", "plugins"), { recursive: true });
 
         yield* prepareAntigravityProfile({ profileDirectory, userHome });
         expect(yield* fs.readLink(path.join(profileDirectory, "AGENTS.md"))).toBe(
@@ -716,6 +725,15 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         );
         expect(yield* fs.readLink(path.join(profileDirectory, "config", "skills.json"))).toBe(
           path.join(userGemini, "config", "skills.json"),
+        );
+        expect(yield* fs.readLink(path.join(profileDirectory, "config", "hooks.json"))).toBe(
+          path.join(userGemini, "config", "hooks.json"),
+        );
+        expect(yield* fs.readLink(path.join(profileDirectory, "config", "mcp_config.json"))).toBe(
+          path.join(userGemini, "config", "mcp_config.json"),
+        );
+        expect(yield* fs.readLink(path.join(profileDirectory, "config", "plugins"))).toBe(
+          path.join(userGemini, "config", "plugins"),
         );
 
         yield* fs.remove(path.join(userGemini, "AGENTS.md"));
